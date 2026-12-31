@@ -4,12 +4,16 @@ import type { ColumnTree, ConnectionConfig, SchemaTree, Session, SqlDialect } fr
 import { loadDriver } from '../drivers'
 import type {
   CellValue,
+  ColumnFilter,
   ConnectionEntry,
   ConnectionForm,
   ConnectionList,
+  PendingCellEdit,
   QueryResult,
   SavedConnection,
+  TableEditContextResult,
 } from '../protocol'
+import { buildFilteredSql } from './filter-sql'
 import { createQueryEngine, type RunOptions } from './query-engine'
 import { fitSchemaTreeToBudget, fitToBudget } from './schema-budget'
 import {
@@ -34,8 +38,31 @@ export interface Connections {
   dialect(ref: string): Promise<SqlDialect>
   quoteIdent(ref: string, name: string): Promise<string>
   runQuery(ref: string, sql: string, options: RunOptions): Promise<QueryResult>
+  filterQuery(
+    ref: string,
+    sql: string,
+    filters: ColumnFilter[],
+    options: RunOptions,
+  ): Promise<QueryResult>
   cancelQuery(documentId: string): Promise<void>
   queryCell(documentId: string, row: number, column: number): CellValue
+  tableEditContext(ref: string, sql: string, documentId: string): Promise<TableEditContextResult>
+  previewTableUpdates(
+    ref: string,
+    documentId: string,
+    schema: string,
+    table: string,
+    primaryKey: string[],
+    edits: PendingCellEdit[],
+  ): Promise<{ sql: string }>
+  applyTableUpdates(
+    ref: string,
+    documentId: string,
+    schema: string,
+    table: string,
+    primaryKey: string[],
+    edits: PendingCellEdit[],
+  ): Promise<{ updatedRows: number }>
   releaseQuery(documentId: string): void
   closeAll(): Promise<void>
 }
@@ -170,11 +197,43 @@ export function createConnections(orca: OrcaWorkerApi): Connections {
     async runQuery(ref, sql, options) {
       return engine.run(await sessionFor(ref), sql, options)
     },
+    async filterQuery(ref, sql, filters, options) {
+      const session = await sessionFor(ref)
+      const filteredSql = buildFilteredSql(sql, filters, session.dialect, (name) =>
+        session.quoteIdent(name),
+      )
+      return engine.run(session, filteredSql, options)
+    },
     cancelQuery(documentId) {
       return engine.cancel(documentId)
     },
     queryCell(documentId, row, column) {
       return engine.cell(documentId, row, column)
+    },
+    async tableEditContext(ref, sql, documentId) {
+      return engine.editContext(await sessionFor(ref), sql, documentId)
+    },
+    async previewTableUpdates(ref, documentId, schema, table, primaryKey, edits) {
+      return {
+        sql: engine.previewUpdates(
+          await sessionFor(ref),
+          documentId,
+          schema,
+          table,
+          primaryKey,
+          edits,
+        ),
+      }
+    },
+    async applyTableUpdates(ref, documentId, schema, table, primaryKey, edits) {
+      return engine.applyUpdates(
+        await sessionFor(ref),
+        documentId,
+        schema,
+        table,
+        primaryKey,
+        edits,
+      )
     },
     releaseQuery(documentId) {
       engine.release(documentId)
